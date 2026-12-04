@@ -6,6 +6,7 @@ from embedder import create_embedder
 from memory_store import FAISSWorkflowMemory
 from workflow_schema import Workflow, WorkflowStep
 from inducer import _extract_json_block, WorkflowInducer, extract_genai_response_text
+from hindsight_memory import HindsightMemoryStore, BeliefRule, ToolGovernanceStore
 
 
 class TestFAISSWorkflowMemory(unittest.TestCase):
@@ -168,6 +169,80 @@ class TestFAISSWorkflowMemory(unittest.TestCase):
 
         resp = FakeResp([FakePart("Hello "), FakePart("world!\nAnswer: A")])
         self.assertEqual(extract_genai_response_text(resp), "Hello world!\nAnswer: A")
+
+    def test_hindsight_category_gating_and_compaction(self):
+        hs = HindsightMemoryStore(
+            memory_dir=Path(self.tmp_dir.name) / "hs_db",
+            embedder=self.embedder,
+            dedup_threshold=0.95,
+            max_rules=2,
+            min_utility_retrievals=3,
+            min_utility_rate=0.50,
+        )
+        r_proc = BeliefRule(
+            rule_id="H1",
+            rule_type="procedural",
+            title="Lung Zone Opacity Check",
+            trigger_description="When localizing lung opacity.",
+            instruction="Inspect upper lobe first.",
+            task_categories=["localization"],
+            source_case_id="c1",
+            confidence=0.80,
+        )
+        r_pit = BeliefRule(
+            rule_id="H2",
+            rule_type="pitfall",
+            title="Rib & Pleural Cross-Check",
+            trigger_description="When localizing pleural or rib abnormality.",
+            instruction="Verify both costophrenic angles and posterior ribs.",
+            task_categories=["localization"],
+            source_case_id="c2",
+            confidence=0.75,
+        )
+        r_bad = BeliefRule(
+            rule_id="H3",
+            rule_type="procedural",
+            title="Bad Heuristic",
+            trigger_description="General check.",
+            instruction="Do something unhelpful.",
+            task_categories=["classification"],
+            source_case_id="c3",
+            confidence=0.30,
+            retrieval_count=4,
+            helpful_count=1,
+            harmful_count=3,
+        )
+        hs.add_rule(r_proc)
+        hs.add_rule(r_pit)
+        hs.add_rule(r_bad)
+
+        # Pure localization should suppress procedural r_proc and return only pitfall r_pit
+        loc_res = hs.retrieve_for_task(
+            question="Where is the pleural abnormality located?",
+            categories=["localization"],
+            k=3,
+            min_similarity=-1.0,
+            exclude_case_id="c999",
+            gate_localization=True,
+        )
+        self.assertEqual([r.rule_id for r, _ in loc_res], ["H2"])
+
+        # Compaction should prune r_bad (helpful=1/4 < 0.50 and confidence < 0.35)
+        stats = hs.compact_memory()
+        self.assertEqual(stats["before"], 3)
+        self.assertEqual(stats["after"], 2)
+        self.assertNotIn("H3", hs.rule_map)
+
+    def test_tool_governance_store(self):
+        gov = ToolGovernanceStore(Path(self.tmp_dir.name) / "tool_gov.json")
+        for _ in range(5):
+            gov.record_tool_outcome(["chest_xray_classifier"], ["classification"], is_correct=True)
+        for _ in range(5):
+            gov.record_tool_outcome(["chest_xray_report_generator"], ["classification"], is_correct=False)
+
+        prompt_txt = gov.format_governance_prompt(["classification"])
+        self.assertIn("chest_xray_classifier`: **TRUSTED**", prompt_txt)
+        self.assertIn("chest_xray_report_generator`: **AVOID**", prompt_txt)
 
 
 if __name__ == "__main__":

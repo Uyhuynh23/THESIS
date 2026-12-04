@@ -60,8 +60,12 @@ def analyze(
     workflows: Dict[str, Dict[str, Any]] = {}
     if workflows_json_path.exists():
         with open(workflows_json_path, "r", encoding="utf-8") as f:
-            for wf in json.load(f):
-                workflows[str(wf["workflow_id"])] = wf
+            raw_store = json.load(f)
+        items = raw_store.get("rules", []) if isinstance(raw_store, dict) else raw_store
+        for wf in items:
+            wid = wf.get("workflow_id") or wf.get("rule_id")
+            if wid:
+                workflows[str(wid)] = wf
 
     both_correct, fixed, regressed, both_wrong = [], [], [], []
     cat_stats = defaultdict(lambda: {"n": 0, "base_ok": 0, "mem_ok": 0, "fixed": 0, "regressed": 0})
@@ -211,12 +215,14 @@ def analyze(
     for w in wf_sorted_helpful[:5]:
         rc = w.get("retrieval_count", 0)
         hc = w.get("helpful_count", 0)
-        print(f"  {w['workflow_id']:4s} | helpful={hc}/{rc} ({hc/max(1,rc):.0%}) | {w.get('title','')[:60]}")
+        wid = w.get("workflow_id") or w.get("rule_id") or "?"
+        print(f"  {wid:4s} | helpful={hc}/{rc} ({hc/max(1,rc):.0%}) | {w.get('title','')[:60]}")
     print("Top-5 Lowest-Utility Workflows (retrieved >= 3 times):")
     for w in wf_low_util[:5]:
         rc = w.get("retrieval_count", 0)
         hc = w.get("helpful_count", 0)
-        print(f"  {w['workflow_id']:4s} | helpful={hc}/{rc} ({hc/max(1,rc):.0%}) | {w.get('title','')[:60]}")
+        wid = w.get("workflow_id") or w.get("rule_id") or "?"
+        print(f"  {wid:4s} | helpful={hc}/{rc} ({hc/max(1,rc):.0%}) | {w.get('title','')[:60]}")
 
     if export_json_path:
         export_json_path.parent.mkdir(parents=True, exist_ok=True)

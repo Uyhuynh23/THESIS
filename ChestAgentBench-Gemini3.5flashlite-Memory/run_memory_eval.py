@@ -35,6 +35,7 @@ from memory_store import FAISSWorkflowMemory
 from prompts import build_memory_augmented_instruction
 from inducer import WorkflowInducer, extract_genai_response_text
 from workflow_schema import Workflow
+from hindsight_memory import HindsightMemoryStore, HindsightReflector, ToolGovernanceStore
 
 
 def _attach_medrax_path(medrax_root: Path) -> None:
@@ -272,6 +273,10 @@ def run_memory_benchmark(
     exclude_same_case: bool = False,
     dedup_threshold: Optional[float] = None,
     no_fallback: bool = False,
+    memory_mode: str = "workflow",
+    compact_every: int = 50,
+    max_rules: int = 60,
+    tool_governance: bool = False,
 ) -> None:
     medrax_path = Path(medrax_root).resolve()
     _attach_medrax_path(medrax_path)
@@ -301,23 +306,41 @@ def run_memory_benchmark(
             import shutil
             shutil.rmtree(memory_dir)
 
-    # Initialize FAISS Workflow Memory & Inducer (skipped when --no-memory is set)
+    # Initialize FAISS Memory (workflow or hindsight) & Inducer/Reflector (skipped when --no-memory is set)
     memory = None
     inducer = None
+    reflector = None
+    tool_gov = None
     if not no_memory:
         embedder_kwargs = {"model_name": embedder_model} if embedder_backend == "sentence-transformer" else {}
         embedder = create_embedder(embedder_backend, **embedder_kwargs)
-        memory = FAISSWorkflowMemory(
-            memory_dir=memory_dir,
-            embedder=embedder,
-            dedup_threshold=dedup_threshold,
-        )
-        inducer = WorkflowInducer(
-            model_name=model_name,
-            provider=provider,
-            vertex_project=vertex_project,
-            vertex_location=vertex_location,
-        )
+        if memory_mode == "hindsight":
+            memory = HindsightMemoryStore(
+                memory_dir=memory_dir,
+                embedder=embedder,
+                dedup_threshold=dedup_threshold if dedup_threshold is not None else 0.85,
+                max_rules=max_rules,
+            )
+            reflector = HindsightReflector(
+                model_name=model_name,
+                provider=provider,
+                vertex_project=vertex_project,
+                vertex_location=vertex_location,
+            )
+        else:
+            memory = FAISSWorkflowMemory(
+                memory_dir=memory_dir,
+                embedder=embedder,
+                dedup_threshold=dedup_threshold,
+            )
+            inducer = WorkflowInducer(
+                model_name=model_name,
+                provider=provider,
+                vertex_project=vertex_project,
+                vertex_location=vertex_location,
+            )
+        if tool_governance:
+            tool_gov = ToolGovernanceStore(memory_dir / "tool_governance.json")
 
     done_ids = set()
     existing_preds = []
@@ -420,11 +443,22 @@ def run_memory_benchmark(
         raw_cats = row.get("categories") or row.get("category") or ""
         cats = [c.strip() for c in (raw_cats if isinstance(raw_cats, list) else str(raw_cats).split(",")) if c.strip()]
 
-        # 1. RETRIEVE top-K workflows from FAISS before solving (skipped when --no-memory)
+        # 1. RETRIEVE top-K entries from FAISS before solving (skipped when --no-memory)
         if no_memory or memory is None:
             retrieved = []
             retrieved_ids = []
             memory_context = ""
+        elif memory_mode == "hindsight":
+            retrieved = memory.retrieve_for_task(
+                question=row["question"],
+                categories=cats,
+                k=top_k,
+                min_similarity=min_similarity,
+                exclude_case_id=str(row.get("case_id", "")) if exclude_same_case else None,
+                gate_localization=True,
+            )
+            retrieved_ids = [r.rule_id for r, _ in retrieved]
+            memory_context = memory.format_retrieved_context(retrieved)
         else:
             retrieved = memory.retrieve_knn(
                 question=row["question"],
@@ -435,6 +469,10 @@ def run_memory_benchmark(
             )
             retrieved_ids = [wf.workflow_id for wf, _ in retrieved]
             memory_context = memory.format_retrieved_context(retrieved, max_composition_depth=max_composition_depth)
+
+        if tool_gov is not None:
+            gov_block = tool_gov.format_governance_prompt(cats)
+            memory_context = f"{gov_block}\n\n{memory_context}".strip()
 
         # 2. SOLVE task
         try:
@@ -467,38 +505,62 @@ def run_memory_benchmark(
             if is_correct:
                 cat_correct[c] += 1
 
-        # 3. UPDATE retrieval utility stats
+        # 3. UPDATE retrieval utility stats (+ tool governance if enabled)
         if memory is not None:
             memory.record_outcome(retrieved, is_correct=is_correct)
+        if tool_gov is not None:
+            tool_gov.record_tool_outcome(res.get("tools_called", []), cats, is_correct=is_correct)
 
-        # 4. INDUCE new workflow ONLY on success (and when memory is enabled)
+        # 4. INDUCE / REFLECT
         induced_id = None
-        if is_correct and not no_memory and memory is not None and inducer is not None:
-            new_wf_id = memory.next_workflow_id()
-            try:
-                new_wf = inducer.induce_workflow(
-                    workflow_id=new_wf_id,
-                    question=row["question"],
-                    categories=cats,
-                    tools_called=res.get("tools_called", []),
-                    agent_reasoning=res.get("raw_response", ""),
-                    gold_answer=gold_ans,
-                    question_id=qid,
-                    case_id=str(row.get("case_id", "")),
-                    retrieved_workflows=retrieved,
-                    rate_limit_fn=(
-                        (lambda: wait_for_gemini_rate_limit(base_interval=5.2))
-                        if provider == "gemini"
-                        else None
-                    ),
-                    allow_fallback=not no_fallback,
-                )
-                if new_wf is not None:
-                    added = memory.add_workflow(new_wf, save=True)
-                    induced_id = added.workflow_id if added is not None else None
-            except DailyQuotaExhaustedError as q_err:
-                print(f"\n[Quota Stop during induction] {q_err}. Saving prediction first.")
-                induced_id = None
+        if not no_memory and memory is not None:
+            rate_fn = (
+                (lambda: wait_for_gemini_rate_limit(base_interval=5.2))
+                if provider == "gemini"
+                else None
+            )
+            if memory_mode == "hindsight" and reflector is not None:
+                try:
+                    new_rule = reflector.reflect(
+                        question=row["question"],
+                        categories=cats,
+                        prediction=pred_letter,
+                        gold_answer=gold_ans,
+                        is_correct=is_correct,
+                        reasoning=res.get("raw_response", ""),
+                        case_id=str(row.get("case_id", "")),
+                        rate_limit_fn=rate_fn,
+                    )
+                    if new_rule is not None:
+                        added = memory.add_rule(new_rule, save=True)
+                        induced_id = added.rule_id if added is not None else None
+                except DailyQuotaExhaustedError as q_err:
+                    print(f"\n[Quota Stop during reflection] {q_err}. Saving prediction first.")
+                    induced_id = None
+                if compact_every > 0 and total % compact_every == 0:
+                    memory.compact_memory()
+            elif is_correct and inducer is not None:
+                new_wf_id = memory.next_workflow_id()
+                try:
+                    new_wf = inducer.induce_workflow(
+                        workflow_id=new_wf_id,
+                        question=row["question"],
+                        categories=cats,
+                        tools_called=res.get("tools_called", []),
+                        agent_reasoning=res.get("raw_response", ""),
+                        gold_answer=gold_ans,
+                        question_id=qid,
+                        case_id=str(row.get("case_id", "")),
+                        retrieved_workflows=retrieved,
+                        rate_limit_fn=rate_fn,
+                        allow_fallback=not no_fallback,
+                    )
+                    if new_wf is not None:
+                        added = memory.add_workflow(new_wf, save=True)
+                        induced_id = added.workflow_id if added is not None else None
+                except DailyQuotaExhaustedError as q_err:
+                    print(f"\n[Quota Stop during induction] {q_err}. Saving prediction first.")
+                    induced_id = None
 
         record = {
             "question_id": qid,
@@ -508,7 +570,10 @@ def run_memory_benchmark(
             "is_correct": is_correct,
             "categories": cats,
             "tools_called": res.get("tools_called", []),
-            "retrieved_workflows": [{"id": wf.workflow_id, "score": round(sc, 4)} for wf, sc in retrieved],
+            "retrieved_workflows": [
+                {"id": (item.rule_id if memory_mode == "hindsight" else item.workflow_id), "score": round(sc, 4)}
+                for item, sc in retrieved
+            ],
             "induced_workflow_id": induced_id,
             "memory_size_after": len(memory) if memory is not None else 0,
             "raw_response": res.get("raw_response", ""),
@@ -583,6 +648,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--exclude-same-case", action="store_true", help="Exclude workflows induced from the same case_id during retrieval")
     parser.add_argument("--dedup-threshold", type=float, default=None, help="Cosine similarity threshold (e.g. 0.88) to skip storing duplicate workflows")
     parser.add_argument("--no-fallback", action="store_true", help="Do not store generic fallback workflows when JSON induction fails")
+    parser.add_argument("--memory-mode", choices=["workflow", "hindsight"], default="workflow", help="workflow (V1/V2) or hindsight (V3 failure+success reflection + compaction)")
+    parser.add_argument("--compact-every", type=int, default=50, help="Compact Hindsight memory every N questions")
+    parser.add_argument("--max-rules", type=int, default=60, help="Maximum rules retained after Hindsight compaction")
+    parser.add_argument("--tool-governance", action="store_true", help="Enable Hindsight per-tool reliability tracking for MedRAX (V3-B)")
     return parser.parse_args()
 
 
@@ -611,4 +680,8 @@ if __name__ == "__main__":
         exclude_same_case=args.exclude_same_case,
         dedup_threshold=args.dedup_threshold,
         no_fallback=args.no_fallback,
+        memory_mode=args.memory_mode,
+        compact_every=args.compact_every,
+        max_rules=args.max_rules,
+        tool_governance=args.tool_governance,
     )
