@@ -14,13 +14,13 @@ from workflow_schema import Workflow
 
 
 WORKFLOW_INDUCTION_SYSTEM_PROMPT = """You are an expert thoracic radiologist and AI workflow architect.
-Your job is to distill a **reusable, generalizable, compositional clinical reasoning workflow** from a radiology question-answering trajectory that **succeeded** (answered correctly).
+Your job is to distill a **reusable, generalizable, compositional clinical reasoning workflow** from a chest X-ray question-answering trajectory that **succeeded** (answered correctly).
 
 Rules for Workflow Induction:
-1. **Generalize, Do Not Memorize**: Never include case-specific file paths, patient ages/IDs unless clinically prototypical, exact bounding-box coordinates, or the specific multiple-choice letter (A-F) as a rule. Extract the *repeatable procedure* that transfers to unseen chest X-ray cases of the same type.
-2. **Tool-Aware Steps**: When the trajectory used MedRAX tools (e.g., `chest_xray_classifier`, `chest_xray_segmentation`, `chest_xray_report_generator`, `chest_xray_expert`, `llava_med_qa`, `xray_phrase_grounding`, or `visual_inspection`), specify *which* tool to use, *why*, and *how* to cross-check its output against direct visual inspection (since automated tools can have false positives or misses).
+1. **Generalize, Do Not Memorize**: Never include case-specific file paths, patient IDs, exact pixel coordinates, or the specific multiple-choice letter (A-F) as a rule. Extract the *repeatable visual & clinical reasoning procedure* that transfers to unseen chest X-ray cases of the same type.
+2. **Systematic Radiological Steps**: Break the reasoning into clear, ordered visual/clinical checks (e.g., assess lung field symmetry/laterality, inspect costophrenic angles, evaluate cardiomediastinal contours, correlate with clinical history, and systematically eliminate distractor options). If external tools were used, include them; otherwise use `"tool": "visual_inspection"` or `null` for clinical synthesis.
 3. **Compositional Workflows**: You will be shown any existing workflows (`W1`, `W2`, ...) that were retrieved before solving this task. If the new workflow builds upon, extends, or combines one or more of them, reference their IDs in `"sub_workflows"` (e.g. `["W1"]`) and focus `"steps"` on the new orchestration or specialized refinement. If it is a standalone pattern, set `"sub_workflows": []`.
-4. **Concise & Actionable**: Keep steps clear, ordered (3 to 6 steps), and focused on clinical discrimination (e.g., how to distinguish competing differential diagnoses or localize findings).
+4. **Concise & Actionable**: Keep steps clear, ordered (3 to 6 steps), and focused on clinical discrimination (how to distinguish competing differential diagnoses or localize findings on radiographs).
 5. **Strict JSON Output**: Return ONLY valid JSON matching the schema below, with no markdown fences or extra commentary."""
 
 
@@ -83,9 +83,9 @@ Output ONLY a single JSON object with this exact structure:
     {{
       "step_number": 1,
       "action": "Clear imperative instruction for this step",
-      "tool": "tool_name_or_null (e.g. chest_xray_classifier, chest_xray_segmentation, chest_xray_expert, chest_xray_report_generator, xray_phrase_grounding, visual_inspection, or null)",
+      "tool": "visual_inspection or null (for clinical reasoning/synthesis)",
       "rationale": "Why this step matters for accuracy",
-      "expected_output": "What finding or signal to look for"
+      "expected_output": "What radiological finding or diagnostic signal to look for"
     }}
   ],
   "key_insights": [
