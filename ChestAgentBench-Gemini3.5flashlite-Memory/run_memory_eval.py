@@ -268,6 +268,7 @@ def run_memory_benchmark(
     device: str = "cuda",
     resume: bool = True,
     reset: bool = False,
+    no_memory: bool = False,
 ) -> None:
     medrax_path = Path(medrax_root).resolve()
     _attach_medrax_path(medrax_path)
@@ -297,16 +298,19 @@ def run_memory_benchmark(
             import shutil
             shutil.rmtree(memory_dir)
 
-    # Initialize FAISS Workflow Memory & Inducer
-    embedder_kwargs = {"model_name": embedder_model} if embedder_backend == "sentence-transformer" else {}
-    embedder = create_embedder(embedder_backend, **embedder_kwargs)
-    memory = FAISSWorkflowMemory(memory_dir=memory_dir, embedder=embedder)
-    inducer = WorkflowInducer(
-        model_name=model_name,
-        provider=provider,
-        vertex_project=vertex_project,
-        vertex_location=vertex_location,
-    )
+    # Initialize FAISS Workflow Memory & Inducer (skipped when --no-memory is set)
+    memory = None
+    inducer = None
+    if not no_memory:
+        embedder_kwargs = {"model_name": embedder_model} if embedder_backend == "sentence-transformer" else {}
+        embedder = create_embedder(embedder_backend, **embedder_kwargs)
+        memory = FAISSWorkflowMemory(memory_dir=memory_dir, embedder=embedder)
+        inducer = WorkflowInducer(
+            model_name=model_name,
+            provider=provider,
+            vertex_project=vertex_project,
+            vertex_location=vertex_location,
+        )
 
     done_ids = set()
     existing_preds = []
@@ -317,7 +321,7 @@ def run_memory_benchmark(
                     item = json.loads(line)
                     done_ids.add(str(item.get("question_id", "")))
                     existing_preds.append(item)
-        print(f"[Resume] Found {len(done_ids)} evaluated questions and {len(memory)} stored workflows.")
+        print(f"[Resume] Found {len(done_ids)} evaluated questions and {len(memory) if memory is not None else 0} stored workflows.")
 
     rows = []
     with open(metadata_file, "r", encoding="utf-8") as f:
@@ -393,7 +397,7 @@ def run_memory_benchmark(
 
     print(f"\n=======================================================")
     print(f" ChestAgentBench + FAISS Workflow Memory ({model_name})")
-    print(f" Mode: {mode} | Top-K: {top_k} | Existing Workflows: {len(memory)}")
+    print(f" Mode: {mode} | Memory: {'DISABLED' if no_memory else f'Top-{top_k}'} | Existing Workflows: {len(memory) if memory is not None else 0}")
     print(f"=======================================================\n")
 
     session_evaluated = 0
@@ -409,15 +413,20 @@ def run_memory_benchmark(
         raw_cats = row.get("categories") or row.get("category") or ""
         cats = [c.strip() for c in (raw_cats if isinstance(raw_cats, list) else str(raw_cats).split(",")) if c.strip()]
 
-        # 1. RETRIEVE top-K workflows from FAISS before solving
-        retrieved: List[Tuple[Workflow, float]] = memory.retrieve_knn(
-            question=row["question"],
-            categories=cats,
-            k=top_k,
-            min_similarity=min_similarity,
-        )
-        retrieved_ids = [wf.workflow_id for wf, _ in retrieved]
-        memory_context = memory.format_retrieved_context(retrieved, max_composition_depth=max_composition_depth)
+        # 1. RETRIEVE top-K workflows from FAISS before solving (skipped when --no-memory)
+        if no_memory or memory is None:
+            retrieved = []
+            retrieved_ids = []
+            memory_context = ""
+        else:
+            retrieved = memory.retrieve_knn(
+                question=row["question"],
+                categories=cats,
+                k=top_k,
+                min_similarity=min_similarity,
+            )
+            retrieved_ids = [wf.workflow_id for wf, _ in retrieved]
+            memory_context = memory.format_retrieved_context(retrieved, max_composition_depth=max_composition_depth)
 
         # 2. SOLVE task
         try:
@@ -451,11 +460,12 @@ def run_memory_benchmark(
                 cat_correct[c] += 1
 
         # 3. UPDATE retrieval utility stats
-        memory.record_outcome(retrieved, is_correct=is_correct)
+        if memory is not None:
+            memory.record_outcome(retrieved, is_correct=is_correct)
 
-        # 4. INDUCE new workflow ONLY on success
+        # 4. INDUCE new workflow ONLY on success (and when memory is enabled)
         induced_id = None
-        if is_correct:
+        if is_correct and not no_memory and memory is not None and inducer is not None:
             new_wf_id = memory.next_workflow_id()
             try:
                 new_wf = inducer.induce_workflow(
@@ -490,7 +500,7 @@ def run_memory_benchmark(
             "tools_called": res.get("tools_called", []),
             "retrieved_workflows": [{"id": wf.workflow_id, "score": round(sc, 4)} for wf, sc in retrieved],
             "induced_workflow_id": induced_id,
-            "memory_size_after": len(memory),
+            "memory_size_after": len(memory) if memory is not None else 0,
             "raw_response": res.get("raw_response", ""),
             "timestamp": datetime.utcnow().isoformat(),
         }
@@ -500,14 +510,15 @@ def run_memory_benchmark(
             f.flush()
             os.fsync(f.fileno())
 
+        mem_after = len(memory) if memory is not None else 0
         trace_entry = {
             "step": total,
             "question_id": qid,
-            "memory_before_size": len(memory) - (1 if induced_id else 0),
+            "memory_before_size": mem_after - (1 if induced_id else 0),
             "retrieved_ids": retrieved_ids,
             "is_correct": is_correct,
             "induced_workflow_id": induced_id,
-            "memory_after_size": len(memory),
+            "memory_after_size": mem_after,
         }
         with open(trace_file, "a", encoding="utf-8") as f:
             f.write(json.dumps(trace_entry) + "\n")
@@ -515,16 +526,18 @@ def run_memory_benchmark(
         status_icon = "SUCCESS" if is_correct else "FAILURE"
         print(
             f"[{total}] {qid} | {status_icon} (pred={pred_letter}, gold={gold_ans}) "
-            f"| Retrieved={retrieved_ids} | Induced={induced_id} | MemSize={len(memory)}"
+            f"| Retrieved={retrieved_ids} | Induced={induced_id} | MemSize={mem_after}"
         )
 
+    mem_total = len(memory) if memory is not None else 0
     summary = {
         "model": model_name,
         "mode": mode,
+        "no_memory": no_memory,
         "total_evaluated": total,
         "correct": correct,
         "accuracy": round(correct / total, 4) if total else 0.0,
-        "total_workflows_stored": len(memory),
+        "total_workflows_stored": mem_total,
         "per_category_accuracy": {
             c: round(cat_correct[c] / cat_total[c], 4) if cat_total[c] else 0.0
             for c in sorted(cat_total.keys())
@@ -533,7 +546,7 @@ def run_memory_benchmark(
     }
     with open(summary_file, "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
-    print(f"\nDone! Accuracy: {summary['accuracy']:.2%} ({correct}/{total}) | Workflows stored: {len(memory)}")
+    print(f"\nDone! Accuracy: {summary['accuracy']:.2%} ({correct}/{total}) | Workflows stored: {mem_total}")
 
 
 def parse_args() -> argparse.Namespace:
@@ -556,6 +569,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--tools", nargs="+", default=None)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--reset", action="store_true")
+    parser.add_argument("--no-memory", action="store_true", help="Run baseline without FAISS retrieval or workflow induction")
     return parser.parse_args()
 
 
@@ -580,4 +594,5 @@ if __name__ == "__main__":
         tool_list=args.tools,
         device=args.device,
         reset=args.reset,
+        no_memory=args.no_memory,
     )
