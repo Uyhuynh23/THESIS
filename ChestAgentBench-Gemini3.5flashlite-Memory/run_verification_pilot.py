@@ -637,7 +637,8 @@ def run(output_dir, arms=ARMS, max_questions=None, max_calls=None, client=None, 
     retriever = None
     calls = 0
     for arm in arms:
-        for row in rows:
+        print(f"\n=== Running Arm {arm} ({len(rows)} questions) ===", flush=True)
+        for q_idx, row in enumerate(rows, 1):
             qid = str(row["question_id"])
             if (arm, qid) in predictions:
                 continue
@@ -654,6 +655,7 @@ def run(output_dir, arms=ARMS, max_questions=None, max_calls=None, client=None, 
                     continue
                 if max_calls is not None and calls >= max_calls:
                     return analyze(output_dir)
+                print(f"[{arm}] Q {q_idx}/{len(rows)} ({qid}) stage={stage}...", end=" ", flush=True)
                 request = make_request(manifest, row, arm, stage, completed, context)
                 if key in requests:
                     if requests[key] != request:
@@ -667,6 +669,7 @@ def run(output_dir, arms=ARMS, max_questions=None, max_calls=None, client=None, 
                 try:
                     response = client(request)
                 except Exception as exc:
+                    print(f"ERROR ({type(exc).__name__})", flush=True)
                     failure = {**request, "attempt_id": uuid.uuid4().hex, "response": "", "usage": {},
                                "elapsed_seconds": time.perf_counter() - started,
                                "error": f"Provider call failed: {type(exc).__name__}"}
@@ -681,15 +684,18 @@ def run(output_dir, arms=ARMS, max_questions=None, max_calls=None, client=None, 
                 try:
                     record["parsed"] = validate_response(stage, record["response"], row, request["images"])
                 except ValueError as exc:
+                    print(f"INVALID ({exc})", flush=True)
                     record.update(error=str(exc), attempt_id=uuid.uuid4().hex)
                     append_record(output_dir / "failed_stages.jsonl", fingerprint_record(record))
                     raise ValueError(f"{exc}; response saved in failed_stages.jsonl. Inspect and pass --retry-invalid for explicit retry.") from exc
+                print(f"ok ({elapsed:.1f}s)", flush=True)
                 record = fingerprint_record(record)
                 append_record(output_dir / "stages.jsonl", record)
                 completed[key] = record
             record = prediction_record(row, arm, completed, failures.values())
             append_record(output_dir / "predictions.jsonl", record)
             predictions[(arm, qid)] = record
+            print(f"  => [{arm}] {qid} pred={record['prediction']} gold={record['gold_answer']} correct={record['correct']}", flush=True)
     return analyze(output_dir)
 
 
