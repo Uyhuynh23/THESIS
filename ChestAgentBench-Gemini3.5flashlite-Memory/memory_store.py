@@ -57,11 +57,13 @@ class FAISSWorkflowMemory:
         memory_dir: str | Path,
         embedder: BaseEmbedder,
         category_boost: float = 0.05,
+        dedup_threshold: Optional[float] = None,
     ):
         self.memory_dir = Path(memory_dir)
         self.memory_dir.mkdir(parents=True, exist_ok=True)
         self.embedder = embedder
         self.category_boost = category_boost
+        self.dedup_threshold = dedup_threshold
 
         self.index_path = self.memory_dir / "faiss.index"
         self.store_path = self.memory_dir / "workflows.json"
@@ -110,15 +112,28 @@ class FAISSWorkflowMemory:
         with open(self.store_path, "w", encoding="utf-8") as f:
             json.dump([w.to_dict() for w in self.workflows], f, indent=2, ensure_ascii=False)
 
-    def add_workflow(self, workflow: Workflow, save: bool = True) -> Workflow:
+    def add_workflow(self, workflow: Workflow, save: bool = True) -> Optional[Workflow]:
         """
         Adds a newly induced workflow (from a succeeded task) into the FAISS index
         and persistent store.
+
+        If `self.dedup_threshold` is set and an existing workflow has cosine
+        similarity >= `self.dedup_threshold`, skips adding a duplicate and returns None.
         """
+        vec = self.embedder.embed_texts([workflow.to_embedding_text()])
+
+        if self.dedup_threshold is not None and len(self.workflows) > 0:
+            scores, indices = self.index.search(vec, 1)
+            top_sim = float(scores[0][0])
+            top_idx = int(indices[0][0])
+            if top_idx >= 0 and top_sim >= self.dedup_threshold:
+                dup_id = self.workflows[top_idx].workflow_id
+                print(f"  [Dedup] Skipped {workflow.workflow_id} (sim={top_sim:.3f} >= {self.dedup_threshold} with {dup_id})")
+                return None
+
         if workflow.workflow_id in self.workflow_map:
             workflow.workflow_id = self.next_workflow_id()
 
-        vec = self.embedder.embed_texts([workflow.to_embedding_text()])
         self.index.add(vec)
         self.workflows.append(workflow)
         self.workflow_map[workflow.workflow_id] = workflow
@@ -133,17 +148,19 @@ class FAISSWorkflowMemory:
         categories: Optional[List[str]] = None,
         k: int = 3,
         min_similarity: float = 0.25,
+        exclude_case_id: Optional[str] = None,
     ) -> List[Tuple[Workflow, float]]:
         """
         Retrieves the top-K most relevant workflows for the current task using FAISS KNN.
 
         Strategy:
         1. Embed the task query (categories + clinical question stem).
-        2. Fetch top `min(len, max(k * 3, k))` candidates from FAISS `IndexFlatIP`.
-        3. Apply an optional category Jaccard bonus (`self.category_boost`) so workflows
+        2. Fetch top `min(len, max(k * 5, k + 10))` candidates from FAISS `IndexFlatIP`.
+        3. Optionally exclude workflows induced from `exclude_case_id` (prevents same-case leakage).
+        4. Apply an optional category Jaccard bonus (`self.category_boost`) so workflows
            matching the same ChestAgentBench reasoning axes rank higher when semantic
            scores are close.
-        4. Filter by `min_similarity` and return top-K `(Workflow, score)` pairs.
+        5. Filter by `min_similarity` and return top-K `(Workflow, score)` pairs.
         """
         if len(self.workflows) == 0 or k <= 0:
             return []
@@ -151,10 +168,11 @@ class FAISSWorkflowMemory:
         query_text = build_task_query(question, categories)
         q_vec = self.embedder.embed_query(query_text)
 
-        candidate_k = min(len(self.workflows), max(k * 3, k))
+        candidate_k = min(len(self.workflows), max(k * 5, k + 10))
         scores, indices = self.index.search(q_vec, candidate_k)
 
         query_cats = {c.strip().lower() for c in (categories or []) if c.strip()}
+        excl_case = str(exclude_case_id).strip() if exclude_case_id is not None else ""
         candidates: List[Tuple[Workflow, float]] = []
 
         for raw_score, idx in zip(scores[0], indices[0]):
@@ -165,6 +183,8 @@ class FAISSWorkflowMemory:
                 continue
 
             wf = self.workflows[idx]
+            if excl_case and str(wf.source_case_id).strip() == excl_case:
+                continue
             final_score = sim
             if query_cats and wf.task_categories and self.category_boost > 0:
                 wf_cats = {c.strip().lower() for c in wf.task_categories if c.strip()}

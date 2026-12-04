@@ -106,7 +106,8 @@ class WorkflowInducer:
         case_id: str = "",
         retrieved_workflows: Optional[List[Tuple[Workflow, float]]] = None,
         rate_limit_fn=None,
-    ) -> Workflow:
+        allow_fallback: bool = True,
+    ) -> Optional[Workflow]:
         """
         Induces a new `Workflow` from a succeeded task.
         Falls back to a deterministic heuristic workflow if JSON parsing fails,
@@ -145,6 +146,9 @@ class WorkflowInducer:
             err_str = str(e).lower()
             if any(k in err_str for k in ["429", "quota", "resource_exhausted", "rate limit", "too many requests"]):
                 raise
+            if not allow_fallback:
+                print(f"[Warning] Skipping workflow {workflow_id} (--no-fallback) due to: {e}")
+                return None
             print(f"[Warning] Workflow induction fallback for {workflow_id} due to: {e}")
             return self._fallback_workflow(
                 workflow_id=workflow_id,

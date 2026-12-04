@@ -269,6 +269,9 @@ def run_memory_benchmark(
     resume: bool = True,
     reset: bool = False,
     no_memory: bool = False,
+    exclude_same_case: bool = False,
+    dedup_threshold: Optional[float] = None,
+    no_fallback: bool = False,
 ) -> None:
     medrax_path = Path(medrax_root).resolve()
     _attach_medrax_path(medrax_path)
@@ -304,7 +307,11 @@ def run_memory_benchmark(
     if not no_memory:
         embedder_kwargs = {"model_name": embedder_model} if embedder_backend == "sentence-transformer" else {}
         embedder = create_embedder(embedder_backend, **embedder_kwargs)
-        memory = FAISSWorkflowMemory(memory_dir=memory_dir, embedder=embedder)
+        memory = FAISSWorkflowMemory(
+            memory_dir=memory_dir,
+            embedder=embedder,
+            dedup_threshold=dedup_threshold,
+        )
         inducer = WorkflowInducer(
             model_name=model_name,
             provider=provider,
@@ -424,6 +431,7 @@ def run_memory_benchmark(
                 categories=cats,
                 k=top_k,
                 min_similarity=min_similarity,
+                exclude_case_id=str(row.get("case_id", "")) if exclude_same_case else None,
             )
             retrieved_ids = [wf.workflow_id for wf, _ in retrieved]
             memory_context = memory.format_retrieved_context(retrieved, max_composition_depth=max_composition_depth)
@@ -483,9 +491,11 @@ def run_memory_benchmark(
                         if provider == "gemini"
                         else None
                     ),
+                    allow_fallback=not no_fallback,
                 )
-                memory.add_workflow(new_wf, save=True)
-                induced_id = new_wf.workflow_id
+                if new_wf is not None:
+                    added = memory.add_workflow(new_wf, save=True)
+                    induced_id = added.workflow_id if added is not None else None
             except DailyQuotaExhaustedError as q_err:
                 print(f"\n[Quota Stop during induction] {q_err}. Saving prediction first.")
                 induced_id = None
@@ -570,6 +580,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--reset", action="store_true")
     parser.add_argument("--no-memory", action="store_true", help="Run baseline without FAISS retrieval or workflow induction")
+    parser.add_argument("--exclude-same-case", action="store_true", help="Exclude workflows induced from the same case_id during retrieval")
+    parser.add_argument("--dedup-threshold", type=float, default=None, help="Cosine similarity threshold (e.g. 0.88) to skip storing duplicate workflows")
+    parser.add_argument("--no-fallback", action="store_true", help="Do not store generic fallback workflows when JSON induction fails")
     return parser.parse_args()
 
 
@@ -595,4 +608,7 @@ if __name__ == "__main__":
         device=args.device,
         reset=args.reset,
         no_memory=args.no_memory,
+        exclude_same_case=args.exclude_same_case,
+        dedup_threshold=args.dedup_threshold,
+        no_fallback=args.no_fallback,
     )

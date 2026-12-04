@@ -99,6 +99,52 @@ class TestFAISSWorkflowMemory(unittest.TestCase):
         self.assertEqual(fb.workflow_id, "W5")
         self.assertGreaterEqual(len(fb.steps), 2)
 
+    def test_exclude_same_case_and_dedup(self):
+        dedup_mem = FAISSWorkflowMemory(
+            memory_dir=Path(self.tmp_dir.name) / "dedup_db",
+            embedder=self.embedder,
+            dedup_threshold=0.95,
+        )
+        w1 = Workflow(
+            workflow_id="W1",
+            title="Lung Nodule Localization",
+            task_categories=["localization"],
+            trigger_description="Locate nodular infiltrates in left vs right lung.",
+            steps=[WorkflowStep(1, "Compare left and right lung zones.", tool="visual_inspection")],
+            source_case_id="case_100",
+        )
+        w1_dup = Workflow(
+            workflow_id="W2",
+            title="Lung Nodule Localization",
+            task_categories=["localization"],
+            trigger_description="Locate nodular infiltrates in left vs right lung.",
+            steps=[WorkflowStep(1, "Compare left and right lung zones.", tool="visual_inspection")],
+            source_case_id="case_101",
+        )
+        self.assertIsNotNone(dedup_mem.add_workflow(w1))
+        self.assertIsNone(dedup_mem.add_workflow(w1_dup))
+        self.assertEqual(len(dedup_mem), 1)
+
+        # Same-case exclusion should filter out W1 when querying for case_100
+        res_excl = dedup_mem.retrieve_knn(
+            question="Locate nodular infiltrates in left lung.",
+            categories=["localization"],
+            k=3,
+            min_similarity=-1.0,
+            exclude_case_id="case_100",
+        )
+        self.assertEqual(len(res_excl), 0)
+
+        # Different case should still retrieve W1
+        res_other = dedup_mem.retrieve_knn(
+            question="Locate nodular infiltrates in left lung.",
+            categories=["localization"],
+            k=3,
+            min_similarity=-1.0,
+            exclude_case_id="case_200",
+        )
+        self.assertEqual(len(res_other), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
