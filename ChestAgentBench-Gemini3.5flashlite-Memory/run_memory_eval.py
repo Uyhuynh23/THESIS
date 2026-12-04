@@ -48,18 +48,17 @@ def evaluate_baseline_gemini_with_memory(
     memory_context: str,
     model_name: str = "gemini-3.5-flash-lite",
     api_key: Optional[str] = None,
+    provider: str = "gemini",
+    vertex_project: Optional[str] = None,
+    vertex_location: str = "us-central1",
 ) -> Dict[str, Any]:
-    """Direct Gemini 3.5 Flash Lite evaluation augmented with retrieved KNN workflows."""
-    import google.generativeai as genai
+    """Direct Gemini 3.5 Flash Lite evaluation (AI Studio or Vertex AI) augmented with retrieved KNN workflows."""
     from PIL import Image
     from scripts.run_evaluation import (
         extract_answer_letter,
         wait_for_gemini_rate_limit,
         DailyQuotaExhaustedError,
     )
-
-    active_key = (api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").split(",")[0].strip()
-    genai.configure(api_key=active_key)
 
     base_prompt = (
         f"You are an expert thoracic radiologist.\n"
@@ -68,31 +67,54 @@ def evaluate_baseline_gemini_with_memory(
         f"Analyze the imaging carefully. State your reasoning, then conclude with 'Answer: X' (where X is A, B, C, D, E, or F)."
     )
     prompt = build_memory_augmented_instruction(base_prompt, memory_context)
-    parts = [prompt]
+    parts: List[Any] = [prompt]
 
     image_paths = example.get("images", [])
     if isinstance(image_paths, str):
         image_paths = [image_paths]
 
+    loaded_pil_images = []
     for img_rel in image_paths:
         clean = img_rel.replace("figures/", "") if img_rel.startswith("figures/") else img_rel
         full_img_path = figures_dir / clean
         if full_img_path.exists():
             try:
-                parts.append(Image.open(full_img_path).convert("RGB"))
+                loaded_pil_images.append(Image.open(full_img_path).convert("RGB"))
             except Exception as e:
                 print(f"[Warning] Failed to load image {full_img_path}: {e}")
 
-    m = genai.GenerativeModel(model_name)
-    wait_for_gemini_rate_limit(base_interval=5.2)
     try:
-        resp = m.generate_content(parts)
-        raw_response = resp.text
+        if provider == "vertexai":
+            import io
+            import vertexai
+            from vertexai.generative_models import GenerativeModel, Part
+
+            vertexai.init(
+                project=vertex_project or os.getenv("GOOGLE_CLOUD_PROJECT"),
+                location=vertex_location or os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1"),
+            )
+            for img in loaded_pil_images:
+                buf = io.BytesIO()
+                img.save(buf, format="JPEG", quality=90)
+                parts.append(Part.from_data(data=buf.getvalue(), mime_type="image/jpeg"))
+            m = GenerativeModel(model_name)
+            resp = m.generate_content(parts)
+            raw_response = resp.text
+        else:
+            import google.generativeai as genai
+
+            active_key = (api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").split(",")[0].strip()
+            genai.configure(api_key=active_key)
+            parts.extend(loaded_pil_images)
+            m = genai.GenerativeModel(model_name)
+            wait_for_gemini_rate_limit(base_interval=5.2)
+            resp = m.generate_content(parts)
+            raw_response = resp.text
     except Exception as e:
         err_str = str(e).lower()
         if any(k in err_str for k in ["429", "quota", "resource_exhausted", "rate limit", "too many requests"]):
             raise DailyQuotaExhaustedError(str(e))
-        raise RuntimeError(f"Gemini API error ({model_name}): {e}")
+        raise RuntimeError(f"Gemini API error ({model_name}, provider={provider}): {e}")
 
     return {
         "raw_response": raw_response,
@@ -232,6 +254,9 @@ def run_memory_benchmark(
     medrax_root: str = str(DEFAULT_MEDRAX_ROOT),
     mode: str = "medrax",
     model_name: str = "gemini-3.5-flash-lite",
+    provider: str = "gemini",
+    vertex_project: Optional[str] = None,
+    vertex_location: str = "us-central1",
     embedder_backend: str = "sentence-transformer",
     embedder_model: str = "sentence-transformers/all-MiniLM-L6-v2",
     top_k: int = 3,
@@ -276,7 +301,12 @@ def run_memory_benchmark(
     embedder_kwargs = {"model_name": embedder_model} if embedder_backend == "sentence-transformer" else {}
     embedder = create_embedder(embedder_backend, **embedder_kwargs)
     memory = FAISSWorkflowMemory(memory_dir=memory_dir, embedder=embedder)
-    inducer = WorkflowInducer(model_name=model_name)
+    inducer = WorkflowInducer(
+        model_name=model_name,
+        provider=provider,
+        vertex_project=vertex_project,
+        vertex_location=vertex_location,
+    )
 
     done_ids = set()
     existing_preds = []
@@ -308,17 +338,48 @@ def run_memory_benchmark(
 
     agent = None
     if mode == "medrax":
-        from main import initialize_agent
         prompt_file = medrax_path / "medrax" / "docs" / "system_prompts.txt"
         model_dir = os.getenv("MEDRAX_MODEL_DIR", str(medrax_path / "checkpoints"))
-        agent, _ = initialize_agent(
-            prompt_file=str(prompt_file),
-            tools_to_use=tool_list,
-            model_dir=model_dir,
-            temp_dir=str(medrax_path / "temp"),
-            device=device,
-            model=model_name,
-        )
+        if provider == "vertexai":
+            from langchain_google_vertexai import ChatVertexAI
+            from langgraph.checkpoint.memory import MemorySaver
+            from main import build_tools
+            from medrax.agent import Agent
+            from medrax.utils import load_prompts_from_file
+
+            prompts = load_prompts_from_file(str(prompt_file))
+            tools_dict = build_tools(
+                tool_list,
+                model_dir=model_dir,
+                temp_dir=str(medrax_path / "temp"),
+                device=device,
+            )
+            model_instance = ChatVertexAI(
+                model_name=model_name,
+                project=vertex_project or os.getenv("GOOGLE_CLOUD_PROJECT"),
+                location=vertex_location or os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1"),
+                temperature=0.7,
+                max_retries=2,
+            )
+            agent = Agent(
+                model_instance,
+                tools=list(tools_dict.values()),
+                log_tools=True,
+                log_dir="logs",
+                system_prompt=prompts["MEDICAL_ASSISTANT"],
+                checkpointer=MemorySaver(),
+            )
+            print(f"[Init] MedRAX Agent using Vertex AI: {model_name} (location={vertex_location})")
+        else:
+            from main import initialize_agent
+            agent, _ = initialize_agent(
+                prompt_file=str(prompt_file),
+                tools_to_use=tool_list,
+                model_dir=model_dir,
+                temp_dir=str(medrax_path / "temp"),
+                device=device,
+                model=model_name,
+            )
 
     correct = sum(1 for p in existing_preds if p.get("is_correct"))
     total = len(existing_preds)
@@ -366,7 +427,13 @@ def run_memory_benchmark(
                 )
             else:
                 res = evaluate_baseline_gemini_with_memory(
-                    row, figures_dir, memory_context, model_name=model_name
+                    row,
+                    figures_dir,
+                    memory_context,
+                    model_name=model_name,
+                    provider=provider,
+                    vertex_project=vertex_project,
+                    vertex_location=vertex_location,
                 )
         except DailyQuotaExhaustedError as q_err:
             print(f"\n[Quota Stop] {q_err}. Progress and FAISS memory safely saved.")
@@ -401,7 +468,11 @@ def run_memory_benchmark(
                     question_id=qid,
                     case_id=str(row.get("case_id", "")),
                     retrieved_workflows=retrieved,
-                    rate_limit_fn=lambda: wait_for_gemini_rate_limit(base_interval=5.2),
+                    rate_limit_fn=(
+                        (lambda: wait_for_gemini_rate_limit(base_interval=5.2))
+                        if provider == "gemini"
+                        else None
+                    ),
                 )
                 memory.add_workflow(new_wf, save=True)
                 induced_id = new_wf.workflow_id
@@ -472,6 +543,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--medrax-root", default=str(DEFAULT_MEDRAX_ROOT), help="Path to MedRAX-ChestAgentBench repo")
     parser.add_argument("--mode", choices=["medrax", "baseline"], default="medrax")
     parser.add_argument("--model", default="gemini-3.5-flash-lite")
+    parser.add_argument("--provider", choices=["gemini", "vertexai"], default="gemini", help="gemini (AI Studio API key) or vertexai (Google Cloud Vertex AI)")
+    parser.add_argument("--vertex-project", default=None, help="GCP Project ID for Vertex AI (or set GOOGLE_CLOUD_PROJECT)")
+    parser.add_argument("--vertex-location", default="us-central1", help="GCP region for Vertex AI (e.g. us-central1, global)")
     parser.add_argument("--embedder", choices=["sentence-transformer", "gemini", "hashing"], default="sentence-transformer")
     parser.add_argument("--embedder-model", default="sentence-transformers/all-MiniLM-L6-v2")
     parser.add_argument("--top-k", type=int, default=3)
@@ -493,6 +567,9 @@ if __name__ == "__main__":
         medrax_root=args.medrax_root,
         mode=args.mode,
         model_name=args.model,
+        provider=args.provider,
+        vertex_project=args.vertex_project,
+        vertex_location=args.vertex_location,
         embedder_backend=args.embedder,
         embedder_model=args.embedder_model,
         top_k=args.top_k,

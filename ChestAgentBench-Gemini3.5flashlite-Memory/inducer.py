@@ -42,6 +42,9 @@ class WorkflowInducer:
         model_name: str = "gemini-3.5-flash-lite",
         api_key: Optional[str] = None,
         temperature: float = 0.2,
+        provider: str = "gemini",
+        vertex_project: Optional[str] = None,
+        vertex_location: str = "us-central1",
     ):
         self.model_name = model_name
         self.api_key = (
@@ -51,12 +54,33 @@ class WorkflowInducer:
             or ""
         ).split(",")[0].strip()
         self.temperature = temperature
+        self.provider = provider.strip().lower()
+        self.vertex_project = vertex_project or os.getenv("GOOGLE_CLOUD_PROJECT")
+        self.vertex_location = vertex_location or os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1")
 
     def _call_gemini(self, prompt: str) -> str:
+        if self.provider == "vertexai":
+            import vertexai
+            from vertexai.generative_models import GenerativeModel, GenerationConfig
+
+            vertexai.init(project=self.vertex_project, location=self.vertex_location)
+            model = GenerativeModel(
+                model_name=self.model_name,
+                system_instruction=WORKFLOW_INDUCTION_SYSTEM_PROMPT,
+            )
+            resp = model.generate_content(
+                prompt,
+                generation_config=GenerationConfig(
+                    temperature=self.temperature,
+                    response_mime_type="application/json",
+                ),
+            )
+            return resp.text
+
         import google.generativeai as genai
 
         if not self.api_key:
-            raise ValueError("GEMINI_API_KEY or GOOGLE_API_KEY is not set.")
+            raise ValueError("GEMINI_API_KEY or GOOGLE_API_KEY is required when provider='gemini'.")
         genai.configure(api_key=self.api_key)
 
         model = genai.GenerativeModel(
