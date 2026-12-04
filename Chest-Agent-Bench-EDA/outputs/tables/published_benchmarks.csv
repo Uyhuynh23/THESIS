@@ -1,0 +1,6 @@
+Model,Accuracy (%)
+LLaVA-Med,28.7
+CheXagent,39.5
+GPT-4o,56.4
+Llama-3.2-90B,57.9
+MedRAX,63.1

@@ -1,0 +1,6 @@
+Issue,Number affected,Percentage,Severity,Recommended action
+Exact duplicate questions (text),0,0.00%,Low,"Keep, but ensure they test different aspects if images differ."
+Duplicate question IDs,9,0.36%,Medium,Investigate and deduplicate if exact matches.
+Missing question text,0,0.00%,High,Remove if > 0.
+Missing answer labels,0,0.00%,High,Remove if > 0.
+Positional Bias (Answer B & C overrepresented),1824,72.96%,High,Randomize answer option order during model evaluation.

@@ -1,0 +1,11 @@
+Metric,Value
+Total question records,2500.0
+Unique question IDs,2491.0
+Unique clinical cases,609.0
+Unique image references,1346.0
+Avg images per question,1.8516
+Questions per case (mean),4.105090311986864
+Exact duplicate questions,0.0
+Duplicate question IDs,9.0
+Missing questions,0.0
+Missing answers,0.0

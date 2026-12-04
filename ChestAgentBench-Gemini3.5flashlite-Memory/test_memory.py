@@ -1,0 +1,104 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from embedder import create_embedder
+from memory_store import FAISSWorkflowMemory
+from workflow_schema import Workflow, WorkflowStep
+from inducer import _extract_json_block, WorkflowInducer
+
+
+class TestFAISSWorkflowMemory(unittest.TestCase):
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.mem_dir = Path(self.tmp_dir.name) / "memory_db"
+        self.embedder = create_embedder("hashing", dimension=384)
+        self.memory = FAISSWorkflowMemory(memory_dir=self.mem_dir, embedder=self.embedder)
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def test_add_retrieve_and_persistence(self):
+        w1 = Workflow(
+            workflow_id="W1",
+            title="Cavitary Nodule Localization & Laterality Check",
+            task_categories=["localization", "comparison"],
+            trigger_description="Use when locating nodular infiltrates or cavitation across left and right lungs.",
+            steps=[
+                WorkflowStep(1, "Run phrase grounding for nodular infiltrate and cavitation.", tool="xray_phrase_grounding"),
+                WorkflowStep(2, "Verify laterality (left vs right lung) visually.", tool="visual_inspection"),
+            ],
+            tools_used=["xray_phrase_grounding"],
+        )
+        w2 = Workflow(
+            workflow_id="W2",
+            title="Pleural Effusion Differential Diagnosis",
+            task_categories=["classification", "diagnosis"],
+            trigger_description="Use when distinguishing pleural effusion, cardiomegaly, and pneumonia.",
+            steps=[
+                WorkflowStep(1, "Run chest X-ray classifier for effusion and opacity probabilities.", tool="chest_xray_classifier"),
+                WorkflowStep(2, "Check costophrenic angles visually.", tool="visual_inspection"),
+            ],
+            tools_used=["chest_xray_classifier"],
+        )
+        self.memory.add_workflow(w1)
+        self.memory.add_workflow(w2)
+        self.assertEqual(len(self.memory), 2)
+
+        # Query about nodule localization should rank W1 first
+        results = self.memory.retrieve_knn(
+            question="Which lung has more prominent nodular infiltrates and cavitation?\nA) Right\nB) Left",
+            categories=["localization", "comparison"],
+            k=2,
+            min_similarity=-1.0,
+        )
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0][0].workflow_id, "W1")
+
+        # Reload from disk and verify FAISS index + metadata persist
+        reloaded = FAISSWorkflowMemory(memory_dir=self.mem_dir, embedder=self.embedder)
+        self.assertEqual(len(reloaded), 2)
+        self.assertEqual(reloaded.index.ntotal, 2)
+
+    def test_compositional_workflow_formatting(self):
+        w1 = Workflow(
+            workflow_id="W1",
+            title="Base Localization",
+            task_categories=["localization"],
+            trigger_description="Locate lesion side.",
+            steps=[WorkflowStep(1, "Run grounding tool.", tool="xray_phrase_grounding")],
+        )
+        w3 = Workflow(
+            workflow_id="W3",
+            title="Compositional Cavitation Diagnosis",
+            task_categories=["localization", "diagnosis"],
+            trigger_description="Combine localization with septic embolism differential.",
+            sub_workflows=["W1"],
+            steps=[WorkflowStep(1, "Execute W1 then correlate with clinical history.", tool="chest_xray_classifier")],
+        )
+        self.memory.add_workflow(w1)
+        self.memory.add_workflow(w3)
+
+        formatted = w3.format_for_prompt(workflow_lookup=self.memory.workflow_map, similarity_score=0.91, max_depth=1)
+        self.assertIn("Composes Sub-Workflows**: W1", formatted)
+        self.assertIn("Referenced Sub-Workflow W1 (Base Localization)", formatted)
+
+    def test_json_extraction_and_fallback(self):
+        raw = '```json\n{"workflow_id": "W1", "title": "Test", "steps": []}\n```'
+        parsed = _extract_json_block(raw)
+        self.assertEqual(parsed["workflow_id"], "W1")
+
+        fb = WorkflowInducer._fallback_workflow(
+            workflow_id="W5",
+            question="Is there cardiomegaly?",
+            categories=["classification"],
+            tools_called=["chest_xray_classifier"],
+            question_id="q1",
+            case_id="c1",
+        )
+        self.assertEqual(fb.workflow_id, "W5")
+        self.assertGreaterEqual(len(fb.steps), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,3 @@
+Research direction,Supporting evidence,Hypothesis,Proposed method,Evaluation,Feasibility,Limitations
+Addressing Positional Bias,Options B and C represent ~73% of correct answers.,Models might learn to guess B/C when uncertain.,Data augmentation through option shuffling.,Accuracy before and after debiasing.,High,May not improve underlying clinical reasoning.
+Improving Low-Performing Competencies,Published results show 'Comparison' is slightly lower (61.8%) for MedRAX.,Multi-image comparison is structurally harder for current VLMs.,Fine-tuning on contrastive multi-image pairs.,Performance on the Comparison subset.,Medium,Requires compute for VLM fine-tuning.

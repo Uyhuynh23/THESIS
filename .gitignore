@@ -1,0 +1,25 @@
+# Python & Jupyter
+__pycache__/
+*.py[cod]
+*.pyo
+.ipynb_checkpoints/
+.pytest_cache/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Transient experiment outputs & model weights
+results/
+logs/
+temp/
+checkpoints/
+*.index
+
+# Nested independent repository (tracks its own origin: Uyhuynh23/MedRAX-ChestAgentBench.git)
+MedRAX-ChestAgentBench/
+
+# OS files
+Thumbs.db
+.DS_Store

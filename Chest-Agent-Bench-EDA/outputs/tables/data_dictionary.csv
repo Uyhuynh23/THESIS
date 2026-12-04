@@ -1,0 +1,12 @@
+Column,Data Type,Description,Missing Count,Missing Percentage,Example Value
+images,object,List of referenced image paths for the question.,0,0.00%,['figures/11583/figure_1.jpg']
+image_source_urls,object,List of original URLs for the images.,0,0.00%,['https://www.eurorad.org/sites/default/files/styl...
+question,object,The multiple-choice VQA question text.,0,0.00%,"Based on the chest X-ray in Figure 1, which of the..."
+answer,object,"The correct answer option (e.g., A, B, C).",0,0.00%,B
+explanation,object,Detailed explanation for the correct answer.,0,0.00%,The chest X-ray in Figure 1 shows multiple bilater...
+case_id,int64,Identifier for the underlying clinical case (Eurorad).,0,0.00%,11583
+question_id,int64,Unique identifier for the question.,0,0.00%,115838353800736256
+full_question_id,float64,Alternative question ID.,0,0.00%,1.15831158383538e+22
+type,object,"Question format (e.g., multiple choice).",0,0.00%,multiple choice (A/B/C/D/E/F)
+categories,object,Comma-separated clinical competencies.,0,0.00%,"localization,comparison,relationship,reasoning"
+sections,object,Sections of the clinical case report used.,0,0.00%,"history,image_finding,discussion,differential_diag..."
