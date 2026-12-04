@@ -16,6 +16,22 @@ from prompts import WORKFLOW_INDUCTION_SYSTEM_PROMPT, build_workflow_induction_p
 from workflow_schema import Workflow, WorkflowStep
 
 
+def extract_genai_response_text(resp: Any) -> str:
+    """
+    Safely extracts text from Vertex AI or Google AI Studio responses,
+    joining multi-part candidates where `resp.text` raises
+    `ValueError: Multiple content parts are not supported.`
+    """
+    candidates = getattr(resp, "candidates", None)
+    if candidates:
+        content = getattr(candidates[0], "content", None)
+        parts = getattr(content, "parts", None) or []
+        texts = [str(getattr(p, "text", "")) for p in parts if getattr(p, "text", None)]
+        if texts:
+            return "".join(texts)
+    return str(getattr(resp, "text", "") or "")
+
+
 def _extract_json_block(text: str) -> Dict[str, Any]:
     """Robustly extracts a JSON object from LLM output (handles accidental markdown fences)."""
     cleaned = text.strip()
@@ -75,7 +91,7 @@ class WorkflowInducer:
                     response_mime_type="application/json",
                 ),
             )
-            return resp.text
+            return extract_genai_response_text(resp)
 
         import google.generativeai as genai
 
@@ -92,7 +108,7 @@ class WorkflowInducer:
             },
         )
         resp = model.generate_content(prompt)
-        return resp.text
+        return extract_genai_response_text(resp)
 
     def induce_workflow(
         self,

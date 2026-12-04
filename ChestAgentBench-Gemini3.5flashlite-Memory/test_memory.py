@@ -5,7 +5,7 @@ from pathlib import Path
 from embedder import create_embedder
 from memory_store import FAISSWorkflowMemory
 from workflow_schema import Workflow, WorkflowStep
-from inducer import _extract_json_block, WorkflowInducer
+from inducer import _extract_json_block, WorkflowInducer, extract_genai_response_text
 
 
 class TestFAISSWorkflowMemory(unittest.TestCase):
@@ -144,6 +144,30 @@ class TestFAISSWorkflowMemory(unittest.TestCase):
             exclude_case_id="case_200",
         )
         self.assertEqual(len(res_other), 1)
+
+    def test_multipart_response_extraction(self):
+        class FakePart:
+            def __init__(self, text):
+                self.text = text
+
+        class FakeContent:
+            def __init__(self, parts):
+                self.parts = parts
+
+        class FakeCandidate:
+            def __init__(self, parts):
+                self.content = FakeContent(parts)
+
+        class FakeResp:
+            def __init__(self, parts):
+                self.candidates = [FakeCandidate(parts)]
+
+            @property
+            def text(self):
+                raise ValueError("Multiple content parts are not supported.")
+
+        resp = FakeResp([FakePart("Hello "), FakePart("world!\nAnswer: A")])
+        self.assertEqual(extract_genai_response_text(resp), "Hello world!\nAnswer: A")
 
 
 if __name__ == "__main__":

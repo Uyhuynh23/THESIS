@@ -33,7 +33,7 @@ DEFAULT_MEDRAX_ROOT = MEMORY_ROOT.parent / "MedRAX-ChestAgentBench"
 from embedder import create_embedder
 from memory_store import FAISSWorkflowMemory
 from prompts import build_memory_augmented_instruction
-from inducer import WorkflowInducer
+from inducer import WorkflowInducer, extract_genai_response_text
 from workflow_schema import Workflow
 
 
@@ -99,7 +99,7 @@ def evaluate_baseline_gemini_with_memory(
                 parts.append(Part.from_data(data=buf.getvalue(), mime_type="image/jpeg"))
             m = GenerativeModel(model_name)
             resp = m.generate_content(parts)
-            raw_response = resp.text
+            raw_response = extract_genai_response_text(resp)
         else:
             import google.generativeai as genai
 
@@ -109,7 +109,7 @@ def evaluate_baseline_gemini_with_memory(
             m = genai.GenerativeModel(model_name)
             wait_for_gemini_rate_limit(base_interval=5.2)
             resp = m.generate_content(parts)
-            raw_response = resp.text
+            raw_response = extract_genai_response_text(resp)
     except Exception as e:
         err_str = str(e).lower()
         if any(k in err_str for k in ["429", "quota", "resource_exhausted", "rate limit", "too many requests"]):
