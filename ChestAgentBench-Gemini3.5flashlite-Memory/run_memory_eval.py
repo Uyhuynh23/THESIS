@@ -277,6 +277,7 @@ def run_memory_benchmark(
     compact_every: int = 50,
     max_rules: int = 60,
     tool_governance: bool = False,
+    gate_localization: bool = False,
 ) -> None:
     medrax_path = Path(medrax_root).resolve()
     _attach_medrax_path(medrax_path)
@@ -466,6 +467,7 @@ def run_memory_benchmark(
                 k=top_k,
                 min_similarity=min_similarity,
                 exclude_case_id=str(row.get("case_id", "")) if exclude_same_case else None,
+                gate_localization=gate_localization,
             )
             retrieved_ids = [wf.workflow_id for wf, _ in retrieved]
             memory_context = memory.format_retrieved_context(retrieved, max_composition_depth=max_composition_depth)
@@ -652,6 +654,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--compact-every", type=int, default=50, help="Compact Hindsight memory every N questions")
     parser.add_argument("--max-rules", type=int, default=60, help="Maximum rules retained after Hindsight compaction")
     parser.add_argument("--tool-governance", action="store_true", help="Enable Hindsight per-tool reliability tracking for MedRAX (V3-B)")
+    parser.add_argument("--gate-localization", action="store_true", help="Skip workflow retrieval on localization-only questions")
     return parser.parse_args()
 
 
@@ -684,4 +687,5 @@ if __name__ == "__main__":
         compact_every=args.compact_every,
         max_rules=args.max_rules,
         tool_governance=args.tool_governance,
+        gate_localization=args.gate_localization,
     )

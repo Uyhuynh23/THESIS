@@ -149,6 +149,7 @@ class FAISSWorkflowMemory:
         k: int = 3,
         min_similarity: float = 0.25,
         exclude_case_id: Optional[str] = None,
+        gate_localization: bool = False,
     ) -> List[Tuple[Workflow, float]]:
         """
         Retrieves the top-K most relevant workflows for the current task using FAISS KNN.
@@ -157,12 +158,22 @@ class FAISSWorkflowMemory:
         1. Embed the task query (categories + clinical question stem).
         2. Fetch top `min(len, max(k * 5, k + 10))` candidates from FAISS `IndexFlatIP`.
         3. Optionally exclude workflows induced from `exclude_case_id` (prevents same-case leakage).
-        4. Apply an optional category Jaccard bonus (`self.category_boost`) so workflows
+        4. If `gate_localization=True` and the question is localization-focused (without
+           classification/diagnosis), skip workflow injection to avoid spatial anchoring bias.
+        5. Apply an optional category Jaccard bonus (`self.category_boost`) so workflows
            matching the same ChestAgentBench reasoning axes rank higher when semantic
            scores are close.
-        5. Filter by `min_similarity` and return top-K `(Workflow, score)` pairs.
+        6. Filter by `min_similarity` and return top-K `(Workflow, score)` pairs.
         """
         if len(self.workflows) == 0 or k <= 0:
+            return []
+
+        query_cats = {c.strip().lower() for c in (categories or []) if c.strip()}
+        if (
+            gate_localization
+            and "localization" in query_cats
+            and not ({"classification", "diagnosis"} & query_cats)
+        ):
             return []
 
         query_text = build_task_query(question, categories)
@@ -171,7 +182,6 @@ class FAISSWorkflowMemory:
         candidate_k = min(len(self.workflows), max(k * 5, k + 10))
         scores, indices = self.index.search(q_vec, candidate_k)
 
-        query_cats = {c.strip().lower() for c in (categories or []) if c.strip()}
         excl_case = str(exclude_case_id).strip() if exclude_case_id is not None else ""
         candidates: List[Tuple[Workflow, float]] = []
 
