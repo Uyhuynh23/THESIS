@@ -76,17 +76,19 @@ class WorkflowInducer:
 
     def _call_gemini(self, prompt: str) -> str:
         if self.provider == "vertexai":
-            import vertexai
-            from vertexai.generative_models import GenerativeModel, GenerationConfig
+            from google import genai
+            from google.genai import types
 
-            vertexai.init(project=self.vertex_project, location=self.vertex_location)
-            model = GenerativeModel(
-                model_name=self.model_name,
-                system_instruction=WORKFLOW_INDUCTION_SYSTEM_PROMPT,
+            client = genai.Client(
+                vertexai=True,
+                project=self.vertex_project,
+                location=self.vertex_location,
             )
-            resp = model.generate_content(
-                prompt,
-                generation_config=GenerationConfig(
+            resp = client.models.generate_content(
+                model=self.model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=WORKFLOW_INDUCTION_SYSTEM_PROMPT,
                     temperature=self.temperature,
                     response_mime_type="application/json",
                 ),

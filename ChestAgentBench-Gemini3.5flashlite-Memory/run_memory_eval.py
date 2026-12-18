@@ -87,19 +87,19 @@ def evaluate_baseline_gemini_with_memory(
     try:
         if provider == "vertexai":
             import io
-            import vertexai
-            from vertexai.generative_models import GenerativeModel, Part
+            from google import genai
+            from google.genai import types
 
-            vertexai.init(
+            client = genai.Client(
+                vertexai=True,
                 project=vertex_project or os.getenv("GOOGLE_CLOUD_PROJECT"),
                 location=vertex_location or os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1"),
             )
             for img in loaded_pil_images:
                 buf = io.BytesIO()
                 img.save(buf, format="JPEG", quality=90)
-                parts.append(Part.from_data(data=buf.getvalue(), mime_type="image/jpeg"))
-            m = GenerativeModel(model_name)
-            resp = m.generate_content(parts)
+                parts.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
+            resp = client.models.generate_content(model=model_name, contents=parts)
             raw_response = extract_genai_response_text(resp)
         else:
             import google.generativeai as genai
